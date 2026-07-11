@@ -3520,6 +3520,92 @@ async def setupautonickrole_slash(interaction: discord.Interaction, mappings: st
     await interaction.response.send_message("\n".join(response_lines), ephemeral=True)
 
 
+@bot.tree.command(name="setup_ping", description="Show how to configure game role pings for this server.")
+@app_commands.default_permissions(manage_guild=True)
+async def setup_ping_slash(interaction: discord.Interaction):
+    if interaction.guild is None:
+        await interaction.response.send_message("This command can only be used inside a server.", ephemeral=True)
+        return
+
+    role_count = len(database.get_game_ping_roles(interaction.guild.id))
+    channel_count = len(database.get_game_ping_channel_ids(interaction.guild.id))
+    await interaction.response.send_message(
+        "**Game role pings**\n"
+        "1. Add a game role with `/role game:valorant role:@Valorant Players`\n"
+        "2. Enable each channel with `/enable_channel channel:#looking-for-group`\n"
+        "3. When a member mentions a configured game in an enabled channel, its role is pinged.\n\n"
+        f"Configured: **{role_count}** game role(s) across **{channel_count}** channel(s).",
+        ephemeral=True,
+    )
+
+
+@bot.tree.command(name="role", description="Map a game name to the role that should be pinged.")
+@app_commands.describe(game="Game name that triggers the role ping", role="Role to ping when the game is mentioned")
+@app_commands.default_permissions(manage_guild=True)
+async def game_ping_role_slash(
+    interaction: discord.Interaction,
+    game: str,
+    role: discord.Role,
+):
+    if interaction.guild is None:
+        await interaction.response.send_message("This command can only be used inside a server.", ephemeral=True)
+        return
+
+    game_name = " ".join(game.lower().split())
+    if not game_name or len(game_name) > 80:
+        await interaction.response.send_message(
+            "Enter a game name between 1 and 80 characters.", ephemeral=True
+        )
+        return
+
+    database.upsert_game_ping_role(interaction.guild.id, game_name, role.id)
+    await interaction.response.send_message(
+        f"✅ Messages mentioning **{game_name}** will ping {role.mention} in enabled channels.",
+        ephemeral=True,
+    )
+
+
+@bot.tree.command(name="enable_channel", description="Enable game role pings in a channel.")
+@app_commands.describe(channel="Text channel where game mentions should ping roles")
+@app_commands.default_permissions(manage_guild=True)
+async def enable_game_ping_channel_slash(
+    interaction: discord.Interaction,
+    channel: discord.TextChannel,
+):
+    if interaction.guild is None:
+        await interaction.response.send_message("This command can only be used inside a server.", ephemeral=True)
+        return
+
+    added = database.add_game_ping_channel(interaction.guild.id, channel.id)
+    status = "enabled" if added else "already enabled"
+    await interaction.response.send_message(
+        f"✅ Game role pings are {status} in {channel.mention}.", ephemeral=True
+    )
+
+
+async def send_game_role_pings(message: discord.Message):
+    """Posts configured role mentions when a game is named in an enabled channel."""
+    if not message.guild or message.channel.id not in database.get_game_ping_channel_ids(message.guild.id):
+        return
+
+    content = (message.content or "").casefold()
+    matched_roles = []
+    for game_name, role_id in database.get_game_ping_roles(message.guild.id).items():
+        if re.search(rf"(?<!\w){re.escape(game_name)}(?!\w)", content):
+            role = message.guild.get_role(role_id)
+            if role and role not in matched_roles:
+                matched_roles.append(role)
+
+    if not matched_roles:
+        return
+
+    role_mentions = " ".join(role.mention for role in matched_roles)
+    await message.channel.send(
+        f"{role_mentions} {message.author.mention} mentioned a game you follow.",
+        allowed_mentions=discord.AllowedMentions(users=[message.author], roles=matched_roles, everyone=False),
+    )
+
+
 DRAGON_PROFILE_KEY = "dragon_rpg_v1"
 DRAGON_SHOP_ITEMS = {
     "potion": {"name": "🧪 Potion", "price": 25},
@@ -11327,6 +11413,8 @@ async def on_message(message):
                 ],
             )
             return
+
+    await send_game_role_pings(message)
 
     if await _clear_member_afk(message.author):
         await message.channel.send(f"👋 Welcome back {message.author.mention}, I removed your AFK status.")
