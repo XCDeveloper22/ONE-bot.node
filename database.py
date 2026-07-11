@@ -122,8 +122,6 @@ SNAPSHOT_TABLES = (
     "bot_state",
     "game_progress",
     "autonick_rules",
-    "game_ping_roles",
-    "game_ping_channels",
     "pet_profiles",
     "message_streaks",
     "fmbot_links",
@@ -339,22 +337,6 @@ def restore_snapshot_if_needed(conn):
                    :guild_id, :role_id, :tag
                )''',
             tables.get("autonick_rules", [])
-        )
-        c.executemany(
-            '''INSERT INTO game_ping_roles (
-                   guild_id, game_name, role_id
-               ) VALUES (
-                   :guild_id, :game_name, :role_id
-               )''',
-            tables.get("game_ping_roles", [])
-        )
-        c.executemany(
-            '''INSERT INTO game_ping_channels (
-                   guild_id, channel_id
-               ) VALUES (
-                   :guild_id, :channel_id
-               )''',
-            tables.get("game_ping_channels", [])
         )
         c.executemany(
             '''INSERT INTO pet_profiles (
@@ -612,19 +594,6 @@ def init_db():
         PRIMARY KEY (guild_id, role_id)
     )''')
     c.execute('CREATE INDEX IF NOT EXISTS idx_autonick_rules_guild ON autonick_rules (guild_id)')
-    c.execute('''CREATE TABLE IF NOT EXISTS game_ping_roles (
-        guild_id INTEGER,
-        game_name TEXT NOT NULL,
-        role_id INTEGER NOT NULL,
-        PRIMARY KEY (guild_id, game_name)
-    )''')
-    c.execute('CREATE INDEX IF NOT EXISTS idx_game_ping_roles_guild ON game_ping_roles (guild_id)')
-    c.execute('''CREATE TABLE IF NOT EXISTS game_ping_channels (
-        guild_id INTEGER,
-        channel_id INTEGER,
-        PRIMARY KEY (guild_id, channel_id)
-    )''')
-    c.execute('CREATE INDEX IF NOT EXISTS idx_game_ping_channels_guild ON game_ping_channels (guild_id)')
     c.execute('''CREATE TABLE IF NOT EXISTS pet_profiles (
         guild_id INTEGER,
         user_id INTEGER,
@@ -1348,71 +1317,6 @@ def get_autonick_rules(guild_id):
     rows = c.fetchall()
     conn.close()
     return {int(row['role_id']): row['tag'] for row in rows}
-
-
-def get_game_ping_roles(guild_id):
-    """Returns normalized game names mapped to role IDs for a guild."""
-    conn = get_connection()
-    c = conn.cursor()
-    c.execute(
-        '''SELECT game_name, role_id
-           FROM game_ping_roles
-           WHERE guild_id = ?
-           ORDER BY game_name ASC''',
-        (guild_id,)
-    )
-    rows = c.fetchall()
-    conn.close()
-    return {row['game_name']: int(row['role_id']) for row in rows}
-
-
-def upsert_game_ping_role(guild_id, game_name, role_id):
-    """Creates or updates one game-to-role ping mapping."""
-    conn = get_connection()
-    c = conn.cursor()
-    c.execute(
-        '''INSERT INTO game_ping_roles (guild_id, game_name, role_id)
-           VALUES (?, ?, ?)
-           ON CONFLICT(guild_id, game_name) DO UPDATE SET
-           role_id = excluded.role_id''',
-        (guild_id, game_name, role_id)
-    )
-    conn.commit()
-    conn.close()
-    write_snapshot()
-
-
-def get_game_ping_channel_ids(guild_id):
-    """Returns configured game-ping channel IDs for a guild."""
-    conn = get_connection()
-    c = conn.cursor()
-    c.execute(
-        '''SELECT channel_id
-           FROM game_ping_channels
-           WHERE guild_id = ?
-           ORDER BY channel_id ASC''',
-        (guild_id,)
-    )
-    rows = c.fetchall()
-    conn.close()
-    return {int(row['channel_id']) for row in rows}
-
-
-def add_game_ping_channel(guild_id, channel_id):
-    """Enables game-role pings in one channel. Returns True when newly added."""
-    conn = get_connection()
-    c = conn.cursor()
-    c.execute(
-        '''INSERT OR IGNORE INTO game_ping_channels (guild_id, channel_id)
-           VALUES (?, ?)''',
-        (guild_id, channel_id)
-    )
-    added = c.rowcount > 0
-    conn.commit()
-    conn.close()
-    if added:
-        write_snapshot()
-    return added
 
 
 def get_pet_profile(guild_id, user_id):
